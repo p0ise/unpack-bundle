@@ -21,7 +21,7 @@ module.exports = function renameExportsPlugin({ types: t }) {
         const targetName = getTargetName(exportName, localName, state.file.opts.filename);
         
         if (localName !== targetName) {
-          renameInScope(t, path, binding, localName, targetName);
+          renameInScope(path, binding, localName, targetName);
         }
       },
     },
@@ -58,184 +58,35 @@ function getTargetName(exportName, localName, filename) {
 /**
  * 在适当的作用域范围内重命名变量
  */
-function renameInScope(t, exportsPath, binding, localName, targetName) {
-  const lastAssignment = findLastAssignmentBefore(t, exportsPath, binding, localName);
-  const nextAssignment = findNextAssignmentAfter(t, exportsPath, binding, localName);
-  
-  const startPos = lastAssignment ? lastAssignment.end : -1;
-  const endPos = nextAssignment ? nextAssignment.start : -1;
-
-  // 重命名最后一次赋值中的标识符
-  if (lastAssignment) {
-    renameAssignmentTarget(lastAssignment, targetName);
+function renameInScope(exportsPath, binding, localName, targetName) {
+  // 重命名声明本身
+  if (binding.identifier && binding.identifier.name === localName) {
+    binding.identifier.name = targetName;
   }
 
-  // 重命名范围内的所有引用
-  const rootScope = exportsPath.scope.getBlockParent();
-  rootScope.path.traverse(createRenameVisitor(binding, localName, targetName, startPos, endPos));
-}
-
-/**
- * 重命名赋值目标
- */
-function renameAssignmentTarget(assignment, newName) {
-  const targetNode = assignment.isAssignmentExpression 
-    ? assignment.node.left 
-    : assignment.node.id;
-  
-  if (targetNode) {
-    targetNode.name = newName;
+  // 重命名所有引用
+  for (const ref of binding.referencePaths) {
+    if (ref.node && ref.node.name === localName) {
+      ref.node.name = targetName;
+    }
   }
-}
 
-/**
- * 创建重命名访问器
- */
-function createRenameVisitor(binding, localName, targetName, startPos, endPos) {
-  return {
-    ReferencedIdentifier(path) {
-      if (shouldRenameReference(path, binding, localName, startPos, endPos)) {
-        path.node.name = targetName;
-      }
-    },
-
-    Scope(path) {
-      if (!path.scope.bindingIdentifierEquals(localName, binding.identifier)) {
-        path.skip();
-      }
-    },
-
-    "AssignmentExpression|Declaration|VariableDeclarator"(path) {
-      if (path.isVariableDeclaration()) return;
-
-      const identifiers = getIdentifiersFromPath(path, localName);
-      
-      for (const identifier of identifiers) {
-        if (identifier === binding.identifier && 
-            isInRange(identifier, startPos, endPos)) {
-          identifier.name = targetName;
+  // 重命名同一 binding 的重新赋值/更新点
+  for (const violation of binding.constantViolations) {
+    violation.traverse({
+      Identifier(path) {
+        if (path.node.name !== localName) return;
+        if (path.scope.getBindingIdentifier(localName) === binding.identifier) {
+          path.node.name = targetName;
         }
-      }
-    },
-  };
-}
-
-/**
- * 检查是否应该重命名引用
- */
-function shouldRenameReference(path, binding, localName, startPos, endPos) {
-  return (
-    path.node.name === localName &&
-    path.scope.getBindingIdentifier(localName) === binding.identifier &&
-    isInRange(path.node, startPos, endPos)
-  );
-}
-
-/**
- * 从路径中获取相关标识符
- */
-function getIdentifiersFromPath(path, localName) {
-  if (path.isAssignmentExpression()) {
-    return getAssignmentIdentifiers(path.node, localName);
+      },
+      Scope(path) {
+        if (!path.scope.bindingIdentifierEquals(localName, binding.identifier)) {
+          path.skip();
+        }
+      },
+    });
   }
-  
-  const identifiers = path.getOuterBindingIdentifiers();
-  return Object.keys(identifiers)
-    .filter(name => name === localName)
-    .map(name => identifiers[name]);
-}
-
-/**
- * 获取赋值表达式中的标识符
- */
-function getAssignmentIdentifiers(node, targetName) {
-  if (node.left && node.left.name === targetName) {
-    return [node.left];
-  }
-  return [];
-}
-
-/**
- * 查找 exports 语句之前的最后一次赋值
- */
-function findLastAssignmentBefore(t, exportsPath, binding, localName) {
-  const assignments = findAssignments(t, exportsPath, binding, localName, true);
-  const topLevelAssignments = filterTopLevelAssignments(assignments);
-  
-  return topLevelAssignments.reduce((latest, current) => {
-    return !latest || current.end > latest.end ? current : latest;
-  }, null);
-}
-
-/**
- * 查找 exports 语句之后的下一次赋值
- */
-function findNextAssignmentAfter(t, exportsPath, binding, localName) {
-  const assignments = findAssignments(t, exportsPath, binding, localName, false);
-  const topLevelAssignments = filterTopLevelAssignments(assignments);
-  
-  return topLevelAssignments.reduce((earliest, current) => {
-    return !earliest || current.start < earliest.start ? current : earliest;
-  }, null);
-}
-
-/**
- * 查找赋值语句
- */
-function findAssignments(t, exportsPath, binding, localName, before) {
-  const assignments = [];
-  const comparePos = before ? exportsPath.node.start : exportsPath.node.end;
-  const rootScope = exportsPath.scope.getBlockParent();
-
-  rootScope.path.traverse({
-    "AssignmentExpression|Declaration|VariableDeclarator"(path) {
-      if (path.isVariableDeclaration()) return;
-      
-      const shouldInclude = before 
-        ? path.node.start < comparePos 
-        : path.node.start > comparePos;
-        
-      if (!shouldInclude) return;
-
-      const identifier = path.isAssignmentExpression() ? path.node.left : path.node.id;
-      
-      if (t.isIdentifier(identifier, { name: localName }) &&
-          path.scope.getBindingIdentifier(localName) === binding.identifier) {
-        assignments.push({
-          path,
-          node: path.node,
-          start: path.node.start,
-          end: path.node.end,
-          isAssignmentExpression: path.isAssignmentExpression(),
-        });
-      }
-    },
-  });
-
-  return assignments;
-}
-
-/**
- * 过滤出顶层赋值语句（排除被包含的内层表达式）
- */
-function filterTopLevelAssignments(assignments) {
-  return assignments.filter(assignment => {
-    return !assignments.some(other => 
-      other !== assignment &&
-      other.start <= assignment.start &&
-      other.end >= assignment.end
-    );
-  });
-}
-
-/**
- * 检查节点是否在指定范围内
- */
-function isInRange(node, startPos, endPos) {
-  if (node.start === undefined) return false;
-  const afterStart = startPos === -1 || node.start >= startPos;
-  const beforeEnd = endPos === -1 || node.start < endPos;
-  return afterStart && beforeEnd;
 }
 
 /**
