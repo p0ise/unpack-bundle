@@ -1,12 +1,5 @@
 const { recursiveUnpack } = require("./unpack/recursive");
-
-// 简单的路径评分：尽量避免 parent- 开头的占位目录，优先选择更“干净”的真实路径
-function pathScore(p) {
-  const segments = String(p).split("/");
-  const placeholderCount = segments.filter((s) => s.startsWith("parent")).length;
-  // 占位目录越多，分数越低；路径越短，稍微加一点分
-  return -placeholderCount * 10 - segments.length;
-}
+const { resolveBrowserifyPaths } = require("./unpack/browserify");
 
 /**
  * 解包任意 JavaScript bundle（支持 Browserify / AMD）
@@ -25,7 +18,7 @@ function unpackBundle(initialModule) {
  */
 function unpackBundles(initialModules = []) {
   const seenRecursive = new Set(); // 跨初始输入共享，避免重复递归处理
-  const ctx = {}; // 共享上下文（如 Browserify 解析会话）
+  const ctx = { browserifyBundles: [] };
   const aggregated = [];
 
   for (const mod of initialModules) {
@@ -34,28 +27,14 @@ function unpackBundles(initialModules = []) {
     aggregated.push(...sub);
   }
 
-  // 先按“逻辑模块 id”去重（Browserify 场景下由 unpack/browserify 暴露的 id 字段）
-  const byLogicalId = new Map(); // id(string) -> { id, path, source }
-  const rest = []; // 其它没有 id 的模块（AMD / 非 Browserify）
-
-  for (const m of aggregated) {
-    if (!m || !m.path || !m.source) continue;
-    if (m.id != null) {
-      const key = String(m.id);
-      const existing = byLogicalId.get(key);
-      if (!existing || pathScore(m.path) > pathScore(existing.path)) {
-        byLogicalId.set(key, m);
-      }
-    } else {
-      rest.push(m);
-    }
-  }
+  // Resolve once, after all inputs and nested bundles have contributed edges.
+  resolveBrowserifyPaths(ctx.browserifyBundles);
 
   // 再按最终 path 去重，避免同一路径被多个模块占用
   const seenPaths = new Set();
   const result = [];
 
-  for (const m of [...byLogicalId.values(), ...rest]) {
+  for (const m of aggregated) {
     if (!m.path || !m.source) continue;
     if (seenPaths.has(m.path)) continue;
     seenPaths.add(m.path);

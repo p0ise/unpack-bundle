@@ -4,8 +4,11 @@ const { isAmdBundle, unpackAmd } = require("./amd");
 
 function recursiveUnpack(module, seen = new Set(), ctx = {}) {
   const allModules = [];
-  if (!module || seen.has(module.path)) return allModules;
-  seen.add(module.path);
+  if (!module) return allModules;
+  // A Browserify ID is only meaningful within its own bundle.
+  const key = module.id == null ? module.path : module;
+  if (seen.has(key)) return allModules;
+  seen.add(key);
   
   try {
     const ast = parser.parse(module.source, { });
@@ -13,9 +16,7 @@ function recursiveUnpack(module, seen = new Set(), ctx = {}) {
     let submodules = [];
     
     if (isBrowserifyBundle(body)) {
-      // 在多输入场景下共享 Browserify 的解析上下文以统一依赖路径解析
-      ctx.browserifySession = ctx.browserifySession || {};
-      submodules = unpackBrowserify(module.source, ctx.browserifySession);
+      submodules = unpackBrowserify(module.source, ctx.browserifyBundles);
     } else if (isAmdBundle(body)) {
       submodules = unpackAmd(module.source);
     }

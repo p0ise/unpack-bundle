@@ -1,5 +1,4 @@
 const path = require("path");
-const crypto = require("crypto");
 const parser = require("@babel/parser");
 const t = require("@babel/types");
 const { restoreParams } = require("./utils");
@@ -38,24 +37,7 @@ function isBrowserifyBundle(body) {
   );
 }
 
-function ensureSession(session) {
-  const s = session || {};
-  s.moduleMap = s.moduleMap || new Map(); // canonicalId -> { id, source, deps, isExternalStub }
-  s.depFromMap = s.depFromMap || new Map(); // depId -> Set(fromIds)
-  s.depScoreMap = s.depScoreMap || new Map(); // depId -> bestScore
-  s.fileTree = s.fileTree || new FileTree();
-  // hashToCanonicalId: sourceHash -> canonicalId（跨 bundle 统一同一模块）
-  s.hashToCanonicalId = s.hashToCanonicalId || new Map();
-  // idAlias: raw browserify id -> canonicalId
-  s.idAlias = s.idAlias || new Map();
-  return s;
-}
-
-function getSourceHash(source) {
-  return crypto.createHash("md5").update(source).digest("hex");
-}
-
-function unpackBrowserify(code, session) {
+function unpackBrowserify(code, bundles) {
   const ast = parser.parse(code, {});
   let body = ast.program.body;
   body = body.filter(function (node) {
@@ -90,211 +72,163 @@ function unpackBrowserify(code, session) {
 
   const files = args[0].properties;
   if (!files || files.length === 0) return [];
-  // let cache = args[1];
-  // let entries = args[2].elements.map(function (e) {
-  //   return e.value;
-  // });
-
-  const sess = ensureSession(session);
-  const moduleMap = sess.moduleMap; // shared across calls（按 canonicalId 存储）
-  const depFromMap = sess.depFromMap;
-  const depScoreMap = sess.depScoreMap;
-  const hashToCanonicalId = sess.hashToCanonicalId;
-  const idAlias = sess.idAlias;
-
-  // ===== 工具函数部分 =====
-  function fileNameScore(p) {
-    if (p.endsWith(".js")) return 3;
-    if (p.endsWith("index")) return 2;
-    return 1;
-  }
-
-  function normalizePathByScore(path, score) {
-    const currentScore = fileNameScore(path);
-    if (score >= 2 && currentScore < 2) path += "/index";
-    if (score >= 3 && currentScore < 3) path += ".js";
-    return path;
-  }
-
-
-  function resolveDepPathConflict(depId, rawPath, fromId) {
-    // 第一步：补上 index（如果以 / 结尾）
-    if (rawPath.endsWith("/")) {
-      rawPath += "index";
-    }
-
-    // 计算当前路径的优先级得分
-    const score = fileNameScore(rawPath);
-    const bestScore = depScoreMap.get(depId) || 1;
-
-    if (!depScoreMap.has(depId)) {
-      depScoreMap.set(depId, score);
-      return rawPath;
-    } else if (score > bestScore) {
-      depScoreMap.set(depId, score);
-      const finalPath = normalizePathByScore(rawPath, score);
-
-      // 回填所有引用过这个 depId 的模块中的路径
-      for (const fid of depFromMap.get(depId) || []) {
-        const mod = moduleMap.get(String(fid));
-        if (mod && mod.deps[depId]) {
-          mod.deps[depId] = finalPath;
-        }
-      }
-
-      return finalPath;
-    } else {
-      // 当前路径优先级较低 → 使用已有优先级补全路径
-      return normalizePathByScore(rawPath, bestScore);
-    }
-  }
-
+  const modules = new Map();
+  const stubs = new Set();
   for (const file of files) {
     try {
-      const id = t.isLiteral(file.key) ? file.key.value : file.key.name;
+      const id = String(t.isLiteral(file.key) ? file.key.value : file.key.name);
       const elements = file.value.elements;
       if (!elements || elements.length < 2) {
         console.warn(`Invalid module format for id: ${id}`);
         continue;
       }
 
-      const funcNode = elements[0];
-      const depsNode = elements[1];
-
-      const rawCode = code.slice(funcNode.start, funcNode.end);
-      const restored = restoreParams(rawCode);
-
-      // 为模块建立“逻辑 id”：使用源码 hash 将跨 bundle 的相同模块折叠到同一个 canonicalId
-      const rawIdStr = String(id);
-      const logicalHash = getSourceHash(restored);
-      let canonicalId = hashToCanonicalId.get(logicalHash);
-      if (!canonicalId) {
-        canonicalId = rawIdStr;
-        hashToCanonicalId.set(logicalHash, canonicalId);
-      }
-      idAlias.set(rawIdStr, canonicalId);
-
-      const deps = {};
-
-      for (const prop of depsNode.properties) {
-        let rawPath = t.isLiteral(prop.key) ? prop.key.value : prop.key.name;
-        const originalPath = String(rawPath);
-        rawPath = path.posix.normalize(originalPath);
-        // 保留以 ./ 开头的相对路径前缀，便于后续在路径解析阶段识别相对路径
-        // path.posix.normalize("./foo") 会变成 "foo"，这里把信息加回来
-        if (originalPath.startsWith("./") && !rawPath.startsWith(".")) {
-          rawPath = "./" + rawPath;
-        }
-
-        let depId = prop.value && prop.value.value;
-
-        if (depId === undefined) {
-          // Browserify 在多 bundle 场景下会把跨 bundle 依赖的 id 写成 void 0，
-          // 运行时再用 require 的字符串去全局查找实际模块：
-          // - 相对路径（包含 ./ 或 ../）会在运行时回退到最后一段文件名
-          // - 包名 / 绝对模块名（如 ts-md5、buffer、@o4e/cc-mobx、@jimu/basis）直接用完整名字查找
-          //
-          // 这里一律为 void 0 依赖生成一个“逻辑 id”，以便跨 bundle 合并：
-          // - 相对路径：使用最后一段文件名
-          // - 其它（包名、@scope/name 等）：使用最后一段（对 ts-md5 / buffer 就是自身）
-          if (typeof originalPath === "string") {
-            const segments = originalPath.split("/");
-            depId = segments[segments.length - 1] || originalPath;
-
-            let kind;
-            if (originalPath.startsWith("./") || originalPath.startsWith("../")) {
-              kind = "Cross-bundle dependency";
-            } else if (originalPath.startsWith("@")) {
-              kind = "Scoped cross-bundle dependency";
-            } else {
-              // 例如 ts-md5、buffer 这类包名 / 绝对模块名
-              kind = "Bare cross-bundle dependency";
-            }
-
-            console.info(`${kind}: ${originalPath} -> ${depId}`);
-          } else {
-            // 理论上这里很难命中，保守地当作真正外部依赖
-            console.info(`External dependency: ${rawPath}`);
-            continue;
-          }
-        }
-
-        depId = String(depId);
-
-        // 标准化 & 优先级冲突处理
-        const finalPath = resolveDepPathConflict(depId, rawPath, id);
-        deps[depId] = finalPath;
-
-        // 记录依赖来源（按 canonicalId 记录，方便之后回填）
-        if (!depFromMap.has(depId)) {
-          depFromMap.set(depId, new Set());
-        }
-        depFromMap.get(depId).add(canonicalId);
-      }
-
-      const isExternalStub =
-        restored.trim() === "" && Object.keys(deps).length === 0;
-
-      const canonicalIdStr = String(canonicalId);
-      const existing = moduleMap.get(canonicalIdStr);
-
-      if (!existing) {
-        moduleMap.set(canonicalIdStr, {
-          id: canonicalIdStr,
-          source: restored,
-          deps,
-          isExternalStub,
-        });
-      } else {
-        // 同一个逻辑模块出现在多个 bundle 中：
-        // 合并依赖信息；如果任一实现不是 stub，则视为非 stub。
-        Object.assign(existing.deps, deps);
-        existing.isExternalStub = existing.isExternalStub && isExternalStub;
-      }
-    } catch (err) {
-      console.warn("Failed to parse module:", err.message);
-      continue;
-    }
-  }
-
-  // 构建路径树
-  const fileTree = sess.fileTree;
-  for (const [cid, mod] of moduleMap.entries()) {
-    if (!fileTree.hasNode(cid)) {
-      fileTree.addFile(cid, cid, true);
-    }
-
-    for (const [depId, depPath] of Object.entries(mod.deps)) {
-      const depCanonicalId = idAlias.get(String(depId)) || String(depId);
-      const depModule = moduleMap.get(depCanonicalId);
-      if (depModule?.isExternalStub) {
-        console.info(`Skipped external stub: ${depPath} → ${depCanonicalId}`);
+      const [factory, dependencies] = elements;
+      const source = restoreParams(code.slice(factory.start, factory.end));
+      const deps = dependencies.properties.map(({ key, value }) => {
+        const request = String(t.isLiteral(key) ? key.value : key.name);
+        const target = value.value === undefined ? undefined : String(value.value);
+        return { request, target };
+      });
+      if (!source.trim() && !deps.length) {
+        stubs.add(id);
         continue;
       }
+      modules.set(id, { id, path: id, source, deps, treeId: id });
+    } catch (err) {
+      console.warn("Failed to parse module:", err.message);
+    }
+  }
+  bundles.push({ modules, stubs });
+  return [...modules.values()];
+}
 
-      try {
-        fileTree.parseRequirePath(cid, depCanonicalId, depPath);
-      } catch (e) {
-        console.warn(
-          `Failed to resolve path for ${cid} → ${depPath}: ${e.message}`
-        );
+// Dependencies without an explicit ID refer to a module in another bundle.
+// Prefer a qualified index when present, even if there is also a bare "index".
+function externalId(request, ids) {
+  if (!request.startsWith(".")) {
+    return ids.has(request) ? request : request.replace(/\.js$/, "");
+  }
+  const parts = request.split("/");
+  const base = parts.pop();
+  const dir = parts.pop();
+  if (dir && dir !== "." && dir !== ".." && /^index(?:\.js)?$/.test(base)) {
+    const qualified = `${dir}/${base}`;
+    if (ids.has(qualified)) return qualified;
+    if (ids.has(`${dir}/index`) || (!ids.has(base) && !ids.has("index"))) {
+      return `${dir}/index`;
+    }
+  }
+  return ids.has(base) ? base : base.replace(/\.js$/, "");
+}
+
+function normalizeRequest(request) {
+  let result = path.posix.normalize(request);
+  if (request.startsWith("./") && !result.startsWith(".")) result = "./" + result;
+  if (result.endsWith("/")) result += "index";
+  return result;
+}
+
+// A more specific spelling can supply a missing suffix, never the path
+// from another caller's directory.
+function completeRequest(request, hints) {
+  const name = request.replace(/\.js$/, "");
+  const index = hints.index && path.posix.basename(name) !== "index";
+  return name + (index ? "/index" : "") + (hints.js ? ".js" : "");
+}
+
+// Split only repeated IDs. Equal bodies can still call different implementations
+// of the same local ID. Each split can in turn distinguish their callers.
+function distinguishModules(groups, reserved) {
+  let pending = [...groups.values()].filter((group) => group.length > 1);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const next = [];
+    for (const group of pending) {
+      const variants = new Map();
+      for (const mod of group) {
+        const dependencies = mod.edges.map(({ request, target }) => [request, target.treeId]);
+        const key = JSON.stringify([mod.source, dependencies]);
+        if (!variants.has(key)) variants.set(key, []);
+        variants.get(key).push(mod);
+      }
+      let suffix = 2;
+      for (const variant of variants.values()) {
+        // The first variant keeps its ID. Allocate all other IDs outside
+        // the set of real module names and unresolved dependency IDs.
+        if (variant[0] !== group[0]) {
+          let id;
+          do {
+            id = `${variant[0].id}#${suffix++}`;
+          } while (reserved.has(id));
+          reserved.add(id);
+          for (const mod of variant) mod.treeId = id;
+          changed = true;
+        }
+        if (variant.length > 1) next.push(variant);
+      }
+    }
+    pending = next;
+  }
+}
+
+function resolveBrowserifyPaths(bundles) {
+  const tree = new FileTree();
+  const groups = new Map();
+  for (const { modules } of bundles) {
+    for (const mod of modules.values()) {
+      if (!groups.has(mod.id)) groups.set(mod.id, []);
+      groups.get(mod.id).push(mod);
+    }
+  }
+
+  const reserved = new Set(groups.keys());
+  for (const { modules, stubs } of bundles) {
+    for (const mod of modules.values()) {
+      mod.edges = [];
+      for (const dep of mod.deps) {
+        const request = normalizeRequest(dep.request);
+        const id = dep.target ?? externalId(request, groups);
+        if (stubs.has(id) && !groups.has(id)) continue;
+        reserved.add(id);
+        const target = modules.get(id) ?? groups.get(id)?.[0] ?? { treeId: id };
+        mod.edges.push({ request, target });
       }
     }
   }
 
-  // 返回结果：仅保留 path 和 source
-  const outputModules = [];
-  for (const [cid, mod] of moduleMap.entries()) {
-    if (mod.isExternalStub) continue;
-
-    outputModules.push({
-      // 暴露逻辑模块 id，便于在最终聚合阶段按模块维度去重
-      id: cid,
-      path: fileTree.getNodeAbsolutePath(cid),
-      source: mod.source,
-    });
+  distinguishModules(groups, reserved);
+  const unique = new Map();
+  const hints = new Map();
+  for (const group of groups.values()) {
+    for (const mod of group) {
+      if (unique.has(mod.treeId)) continue;
+      unique.set(mod.treeId, mod);
+      tree.addFile(mod.treeId, mod.treeId, true);
+      for (const { request, target } of mod.edges) {
+        const hint = hints.get(target.treeId) || { index: false, js: false };
+        if (/(^|\/)index(?:\.js)?$/.test(request)) hint.index = true;
+        if (request.endsWith(".js")) hint.js = true;
+        hints.set(target.treeId, hint);
+      }
+    }
   }
-  return outputModules;
+
+  for (const mod of unique.values()) {
+    for (const { request, target } of mod.edges) {
+      const relative = completeRequest(request, hints.get(target.treeId));
+      try {
+        tree.parseRequirePath(mod.treeId, target.treeId, relative);
+      } catch (err) {
+        console.warn(`Failed to resolve path for ${mod.id} → ${relative}: ${err.message}`);
+      }
+    }
+  }
+
+  for (const group of groups.values()) {
+    for (const mod of group) mod.path = tree.getNodeAbsolutePath(mod.treeId);
+  }
 }
 
 function extractStandalone(args) {
@@ -312,4 +246,5 @@ function extractStandalone(args) {
 module.exports = {
   isBrowserifyBundle,
   unpackBrowserify,
+  resolveBrowserifyPaths,
 };
