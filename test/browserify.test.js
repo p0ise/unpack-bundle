@@ -104,5 +104,61 @@ test("empty external stubs do not contribute relative path constraints", () => {
     ["entry", 'require("./external");', { "./external": "stub" }],
     ["stub", ""],
   ]);
-  assert.equal(file(unpackBundles([input]), "require"), "entry");
+  const other = bundle("other", [["stub", "module.exports = 42;"]]);
+  const mods = unpackBundles([input, other]);
+  assert.equal(file(mods, "require"), "entry");
+  assert.equal(file(mods, "42"), "stub");
+});
+
+test("one common dependency cannot merge two conflicting local module trees", () => {
+  const make = (name, value) => bundle(name, [
+    [1, 'require("./common"); require("./util");', { "./common": 2, "./util": 3 }],
+    [2, "module.exports = 42;"],
+    [3, `module.exports = ${value};`],
+  ]);
+  const first = make("one", 11);
+  const second = make("two", 22);
+  for (const inputs of [[first, second], [second, first]]) {
+    const mods = unpackBundles(inputs);
+    const roots = mods.filter((m) => m.source.includes("require")).map((m) => path.dirname(m.path));
+    assert.equal(new Set(roots).size, 2);
+    assert.deepEqual(roots.map((dir) => path.join(dir, "util")).sort(),
+      [file(mods, "11"), file(mods, "22")].sort());
+    for (const dir of roots) assert.ok(mods.some((m) => m.path === path.join(dir, "common")));
+  }
+});
+
+test("two local packages with the same import name cannot overwrite each other", () => {
+  const make = (name, value) => bundle(name, [
+    [1, 'require("@org/util");', { "@org/util": 2 }],
+    [2, `module.exports = ${value};`],
+  ]);
+  const mods = unpackBundles([make("one", 11), make("two", 22)]);
+  assert.notEqual(file(mods, "11"), file(mods, "22"));
+});
+
+test("dependency property order cannot distinguish repeated definitions", () => {
+  const make = (name, deps) => bundle(name, [
+    ["entry", 'require("./a"); require("./b");', deps],
+    ["a", "module.exports = 1;"],
+    ["b", "module.exports = 2;"],
+  ]);
+  const mods = unpackBundles([
+    make("one", { "./a": "a", "./b": "b" }),
+    make("two", { "./b": "b", "./a": "a" }),
+  ]);
+  assert.equal(mods.length, 3);
+});
+
+test("two callers infer the same qualified index path in either input order", () => {
+  const one = bundle("one", [["a", 'require("./foo/index");', { "./foo/index": undefined }]]);
+  const two = bundle("two", [["z", 'require("../foo/index.js");', { "../foo/index.js": undefined }]]);
+  const lib = bundle("lib", [["foo/index.js", "module.exports = 33;"], ["index", "module.exports = 11;"]]);
+  const forward = unpackBundles([one, two, lib]);
+  const reverse = unpackBundles([lib, two, one]);
+  for (const mods of [forward, reverse]) {
+    assert.equal(file(mods, "11"), "index");
+    assert.match(file(mods, "33"), /\/foo\/index\.js$/);
+  }
+  assert.deepEqual(forward.map((m) => m.path).sort(), reverse.map((m) => m.path).sort());
 });
