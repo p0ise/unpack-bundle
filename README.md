@@ -81,6 +81,10 @@ const allModules = unpackBundles([
 // ]
 ```
 
+工具会先读取所有输入和嵌套 bundle，再统一还原 Browserify 模块路径。
+不同 ID 的模块即使源码相同，也可以分别输出。当多个 bundle 中重叠 ID 的源码和依赖映射一致时，工具会复用这些定义。
+如果存在冲突，工具会分别保留各自的本地模块树，包括它们共用的辅助模块。生成名称或重名路径可能带有 `#2` 等后缀。
+
 ### 支持的打包格式
 
 - 标准 Browserify wrapper 形式的 bundle。

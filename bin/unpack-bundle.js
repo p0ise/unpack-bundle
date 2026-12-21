@@ -5,6 +5,7 @@ const path = require("path");
 const crypto = require("crypto");
 const babel = require("@babel/core");
 const { unpackBundles } = require("..");
+const { normalizeFileName } = require("../unpack/pathResolver");
 
 // Load all babel plugins used for transformation
 const renameExportsPlugin = require("../plugins/rename-exports");
@@ -124,11 +125,6 @@ console.log(
 
 // Restore original console.info in case this process is embedded
 console.info = originalConsoleInfo;
-
-// Ensure file names always have .js suffix
-function normalizeFileName(filePath) {
-  return filePath.endsWith(".js") ? filePath : `${filePath}.js`;
-}
 
 // Generate MD5 hash for content
 function generateHash(content) {

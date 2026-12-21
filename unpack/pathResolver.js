@@ -297,4 +297,9 @@ class FileTree {
     }
 }
 
-module.exports = { Node, FileTree };
+// Ensure file names always have .js suffix
+function normalizeFileName(filePath) {
+  return filePath.endsWith(".js") ? filePath : `${filePath}.js`;
+}
+
+module.exports = { Node, FileTree, normalizeFileName };

@@ -75,6 +75,12 @@ const allModules = unpackBundles([
 // ]
 ```
 
+Browserify paths are resolved after all inputs and nested bundles have been read.
+Two modules with different IDs can have identical source and still represent separate files.
+Bundles can share module IDs when the overlapping definitions have matching source and
+dependency mappings. A conflict keeps their local trees separate, even when they share
+a helper. Generated names and colliding paths can receive a suffix such as `#2`.
+
 ### Supported bundle formats
 
 - Browserify bundles with the classic wrapper.
