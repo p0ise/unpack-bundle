@@ -26,15 +26,14 @@ class Node {
 
 function compressParentPathName(name) {
     const parts = name.split("-");
-    const last = parts[parts.length - 1];
 
     let i = 0;
     while (i < parts.length - 1 && parts[i] === "parent") {
         i++;
     }
 
-    if (i >= 2 && i === parts.length - 1) {
-        return `parent${i}-${last}`;
+    if (i >= 2) {
+        return `parent${i}-${parts.slice(i).join("-")}`;
     }
 
     return name; // 如果不满足格式要求，返回原字符串
@@ -79,95 +78,88 @@ class FileTree {
 
     // Add a parent directory for a given child node
     addParentDirectory(childNode, name = "") {
-        const id = `parent-${childNode.id}`;
+        const base = `parent-${childNode.isPlaceholder ? childNode.name : childNode.id}`;
+        let id = base;
+        for (let i = 1; this.nodes.has(id); i++) id = `${base}#${i}`;
         const isPlaceholder = name === "";
-        if (isPlaceholder) name = id;
+        if (isPlaceholder) name = base;
         const parentNode = this.addDirectory(id, name, isPlaceholder);
         childNode.parent = parentNode;
         parentNode.children.set(childNode.id, childNode);
         return parentNode;
     }
 
-    mergePaths(branch1Node, branch2Node) {
-        // 直接挂到共同父节点
-        if (!branch1Node.parent || !branch2Node.parent) {
-            let parentNode, childNode;
-            if (!branch1Node.parent) {
-                if (!branch2Node.parent) {
-                    this.addParentDirectory(branch2Node);
+    _isAncestor(ancestor, node) {
+        for (let current = node; current; current = current.parent) {
+            if (current === ancestor) return true;
+        }
+        return false;
+    }
+
+    // Keep one real directory per name under each parent. Placeholder names
+    // only describe where the directory came from, not its identity.
+    _attach(parent, child) {
+        if (!child.isFile && !child.isPlaceholder) {
+            for (const sibling of parent.children.values()) {
+                if (sibling !== child && !sibling.isFile && !sibling.isPlaceholder &&
+                    sibling.name === child.name) {
+                    return this._mergeDirectories(sibling, child);
                 }
-                parentNode = branch2Node.parent;
-                childNode = branch1Node;
-            } else if (!branch2Node.parent) {
-                parentNode = branch1Node.parent;
-                childNode = branch2Node;
             }
-            childNode.parent = parentNode;
-            parentNode.children.set(childNode.id, childNode);
+        }
+        child.parent = parent;
+        parent.children.set(child.id, child);
+        return child;
+    }
+
+    _mergeDirectories(first, second) {
+        if (this._isAncestor(first, second) || this._isAncestor(second, first)) {
+            return first;
+        }
+
+        // Keep the original precedence: real name, shorter placeholder,
+        // then the shallower of two named directories.
+        let preferSecond;
+        if (first.isPlaceholder !== second.isPlaceholder) {
+            preferSecond = first.isPlaceholder;
+        } else if (first.isPlaceholder) {
+            preferSecond = compressParentPathName(second.name).length <
+                compressParentPathName(first.name).length;
         } else {
-            // 循环合并父节点
-            while (
-                branch1Node.parent &&
-                branch2Node.parent &&
-                branch1Node.parent !== branch2Node.parent
-            ) {
-                const p1 = branch1Node.parent;
-                const p2 = branch2Node.parent;
+            preferSecond = this._getDepth(second) < this._getDepth(first);
+        }
+        const [keep, remove] = preferSecond ? [second, first] : [first, second];
+        if (!keep.isPlaceholder && !remove.isPlaceholder && keep.name !== remove.name) {
+            console.error(`Conflicting parent paths: ${first.name} vs ${second.name}, merged into ${keep.name}`);
+        }
 
-                let mainNode;
-                let tmpNode;
+        const otherParent = remove.parent;
+        if (otherParent) otherParent.children.delete(remove.id);
+        remove.parent = null;
+        this.nodes.delete(remove.id);
+        for (const child of remove.children.values()) {
+            child.parent = null;
+            this._attach(keep, child);
+        }
+        remove.children.clear();
 
-                // 1) 优先采用非占位目录作为主节点
-                if (p1.isPlaceholder && !p2.isPlaceholder) {
-                    mainNode = p2;
-                    tmpNode = p1;
-                } else if (!p1.isPlaceholder && p2.isPlaceholder) {
-                    mainNode = p1;
-                    tmpNode = p2;
-                } else if (p1.isPlaceholder && p2.isPlaceholder) {
-                    // 2) 双方都是占位目录时，选择“更短”的占位名称作为主节点
-                    const name1 = compressParentPathName(p1.name);
-                    const name2 = compressParentPathName(p2.name);
-                    if (name1.length <= name2.length) {
-                        mainNode = p1;
-                        tmpNode = p2;
-                    } else {
-                        mainNode = p2;
-                        tmpNode = p1;
-                    }
-                } else {
-                    // 3) 双方都是确定目录名：
-                    //    - 如果名字相同，视为同一目录层级，按深度选择一个主节点即可（无需视为冲突）
-                    //    - 如果名字不同，再按深度选择主节点并输出冲突日志
-                    const depth1 = this._getDepth(p1);
-                    const depth2 = this._getDepth(p2);
-                    if (depth1 <= depth2) {
-                        mainNode = p1;
-                        tmpNode = p2;
-                    } else {
-                        mainNode = p2;
-                        tmpNode = p1;
-                    }
-                    if (p1.name !== p2.name) {
-                        console.error(
-                            `Conflicting parent paths: ${p1.name} vs ${p2.name}, merged into ${mainNode.name}`
-                        );
-                    }
-                }
+        // A shorter branch still needs the known ancestors of the other one.
+        if (otherParent && !keep.parent) return this._attach(otherParent, keep);
+        if (otherParent && otherParent !== keep.parent) {
+            this._mergeDirectories(keep.parent, otherParent);
+        }
+        return keep;
+    }
 
-                // 向上推进一层，继续尝试合并更高层级的父目录
-                branch1Node = p1;
-                branch2Node = p2;
-
-                // Merge the child nodes
-                for (const childNode of tmpNode.children.values()) {
-                    // TODO: There may be a conflict if the different child nodes have the same name
-                    if (!mainNode.children.has(childNode.id)) {
-                        childNode.parent = mainNode;
-                        mainNode.children.set(childNode.id, childNode);
-                    }
-                }
-            }
+    mergePaths(first, second) {
+        // Conflicting relative imports can put a branch beside its own ancestor.
+        if (this._isAncestor(first, second) || this._isAncestor(second, first)) return;
+        if (!first.parent) {
+            this._attach(second.parent || this.addParentDirectory(second), first);
+        } else if (!second.parent) {
+            this._attach(first.parent, second);
+        } else if (first.parent !== second.parent) {
+            this._mergeDirectories(first.parent, second.parent);
         }
     }
 
@@ -242,6 +234,8 @@ class FileTree {
                     if (childNode.parent.isPlaceholder) {
                         childNode.parent.name = segment;
                         childNode.parent.isPlaceholder = false;
+                        const grandparent = childNode.parent.parent;
+                        if (grandparent) this._attach(grandparent, childNode.parent);
                     } else if (childNode.parent.name !== segment) {
                         // 目录名冲突时，不再抛异常中断整条依赖。
                         // 已经存在的父节点路径视为“更可信”，当前这条依赖的
