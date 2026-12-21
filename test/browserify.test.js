@@ -162,3 +162,36 @@ test("two callers infer the same qualified index path in either input order", ()
   }
   assert.deepEqual(forward.map((m) => m.path).sort(), reverse.map((m) => m.path).sort());
 });
+
+test("overlapping subsets deduplicate independently of input order", () => {
+  const a = bundle("one", [[1, "module.exports = 11;"]]);
+  const b = bundle("two", [[1, "module.exports = 22;"], [2, "module.exports = 33;"]]);
+  const c = bundle("three", [[2, "module.exports = 33;"]]);
+  for (const inputs of [[a, b, c], [b, a, c], [c, a, b]]) {
+    assert.equal(unpackBundles(inputs).length, 3);
+  }
+});
+
+test("generated suffixes cannot claim an existing CLI filename", () => {
+  const make = (name, value) => bundle(name, [
+    [1, 'require("@org/util");', { "@org/util": 2 }],
+    [2, `module.exports = ${value};`],
+  ]);
+  const real = bundle("real", [["@org/util#2.js", "module.exports = 33;"]]);
+  const mods = unpackBundles([real, make("one", 11), make("two", 22)]);
+  assert.equal(file(mods, "33"), "@org/util#2.js");
+  assert.equal(file(mods, "22"), "@org/util#3");
+});
+
+test("different raw requests retain their own IDs even when they normalize alike", () => {
+  const make = (name, deps) => bundle(name, [
+    [1, 'require("./foo/"); require("./foo/index");', deps],
+    [2, "module.exports = 11;"],
+    [3, "module.exports = 22;"],
+  ]);
+  const a = make("one", { "./foo/": 2, "./foo/index": 3 });
+  const b = make("two", { "./foo/index": 3, "./foo/": 2 });
+  const mods = unpackBundles([a, b]);
+  assert.equal(mods.length, 3);
+  for (const value of ["11", "22"]) assert.match(file(mods, value), /\/foo\/index/);
+});

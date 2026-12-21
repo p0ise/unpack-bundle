@@ -16,7 +16,7 @@ function recursiveUnpack(module, seen = new Set(), ctx = {}) {
     let submodules = [];
     
     if (isBrowserifyBundle(body)) {
-      submodules = unpackBrowserify(module.source, ctx.browserifyBundles);
+      submodules = unpackBrowserify(module.source, ctx.browserifyBundles, module.path);
     } else if (isAmdBundle(body)) {
       submodules = unpackAmd(module.source);
     }

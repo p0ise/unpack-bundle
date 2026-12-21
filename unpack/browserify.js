@@ -3,7 +3,7 @@ const { isDeepStrictEqual } = require("node:util");
 const parser = require("@babel/parser");
 const t = require("@babel/types");
 const { restoreParams } = require("./utils");
-const { FileTree } = require("./pathResolver");
+const { FileTree, normalizeFileName } = require("./pathResolver");
 
 function isBrowserifyBundle(body) {
   const nonEmptyBody = body.filter((node) => !t.isEmptyStatement(node));
@@ -38,7 +38,7 @@ function isBrowserifyBundle(body) {
   );
 }
 
-function unpackBrowserify(code, bundles) {
+function unpackBrowserify(code, bundles, name) {
   const ast = parser.parse(code, {});
   let body = ast.program.body;
   body = body.filter(function (node) {
@@ -90,7 +90,7 @@ function unpackBrowserify(code, bundles) {
       for (const { key, value } of dependencies.properties) {
         const request = String(t.isLiteral(key) ? key.value : key.name);
         const target = value.value === undefined ? undefined : String(value.value);
-        deps.set(normalizeRequest(request), target);
+        deps.set(request, target);
       }
       if (!source.trim() && !deps.size) {
         stubs.add(id);
@@ -101,7 +101,7 @@ function unpackBrowserify(code, bundles) {
       console.warn("Failed to parse module:", err.message);
     }
   }
-  bundles.push({ modules, stubs });
+  bundles.push({ modules, stubs, name });
   return [...modules.values()];
 }
 
@@ -146,11 +146,25 @@ function assignTreeIds(bundles, reserved) {
   const unique = new Map();
   for (const { modules } of bundles) {
     const records = [...modules.values()];
-    let space = spaces.find((candidate) => records.every((mod) => {
-      const previous = candidate.get(mod.id);
-      return !previous || (previous.source === mod.source &&
-        isDeepStrictEqual(previous.deps, mod.deps));
-    }));
+    // Prefer the compatible space with the most shared definitions.
+    let space;
+    let best = -1;
+    for (const candidate of spaces) {
+      let shared = 0;
+      for (const mod of records) {
+        const previous = candidate.get(mod.id);
+        if (!previous) continue;
+        if (previous.source !== mod.source || !isDeepStrictEqual(previous.deps, mod.deps)) {
+          shared = -1;
+          break;
+        }
+        shared++;
+      }
+      if (shared > best) {
+        best = shared;
+        space = candidate;
+      }
+    }
     if (!space) {
       space = new Map();
       spaces.push(space);
@@ -175,12 +189,14 @@ function assignTreeIds(bundles, reserved) {
 
 function resolveBrowserifyPaths(bundles) {
   const tree = new FileTree();
+  // Place larger bundles first so a subset can reuse an existing definition.
+  bundles.sort((a, b) => b.modules.size - a.modules.size || a.name.localeCompare(b.name));
   const ids = new Set(bundles.flatMap(({ modules }) => [...modules.keys()]));
   const reserved = new Set(ids);
   for (const { modules, stubs } of bundles) {
     for (const mod of modules.values()) {
       for (const [request, target] of mod.deps) {
-        const id = target ?? externalId(request, ids);
+        const id = target ?? externalId(normalizeRequest(request), ids);
         if (stubs.has(id)) {
           mod.deps.delete(request);
           continue;
@@ -198,7 +214,8 @@ function resolveBrowserifyPaths(bundles) {
     for (const mod of modules.values()) {
       if (unique.get(mod.treeId) !== mod) continue;
       tree.addFile(mod.treeId, mod.treeId, true);
-      for (const [request, id] of mod.deps) {
+      for (const [raw, id] of mod.deps) {
+        const request = normalizeRequest(raw);
         const to = modules.get(id)?.treeId ?? id;
         const hint = hints.get(to) || { index: false, js: false };
         if (/(^|\/)index(?:\.js)?$/.test(request)) hint.index = true;
@@ -222,12 +239,23 @@ function resolveBrowserifyPaths(bundles) {
 
   // A bare import can give distinct local implementations the same path.
   const paths = new Map();
-  const occupied = new Set();
+  const filenames = new Set();
   for (const id of unique.keys()) {
     const base = tree.getNodeAbsolutePath(id);
-    let name = base;
-    for (let n = 2; occupied.has(name); n++) name = `${base}#${n}`;
-    occupied.add(name);
+    filenames.add(normalizeFileName(base));
+    paths.set(id, base);
+  }
+  const occupied = new Set();
+  for (const [id, base] of paths) {
+    const filename = normalizeFileName(base);
+    if (!occupied.has(filename)) {
+      occupied.add(filename);
+      continue;
+    }
+    let n = 2;
+    while (filenames.has(normalizeFileName(`${base}#${n}`))) n++;
+    const name = `${base}#${n}`;
+    filenames.add(normalizeFileName(name));
     paths.set(id, name);
   }
   for (const { modules } of bundles) {
