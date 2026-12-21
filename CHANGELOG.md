@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [1.1.2](https://github.com/p0ise/unpack-bundle/compare/v1.1.1...v1.1.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* isolate conflicting bundle IDs and stabilize qualified dependency paths ([596fe3b](https://github.com/p0ise/unpack-bundle/commit/596fe3b8ce3a835459949d356f08eb37cb658729))
+* keep generated directory ids separate from module names ([926a036](https://github.com/p0ise/unpack-bundle/commit/926a036f099cf3dd6741c4b7199c1140c59b2424))
+* preserve directory ancestry when merging require paths ([609fa89](https://github.com/p0ise/unpack-bundle/commit/609fa89acbf9a4efb9a826cd4db0f459c61e05e3))
+* rename exports by binding ([dcfea05](https://github.com/p0ise/unpack-bundle/commit/dcfea05c04597388e2a6ff9931701a2d86393b14))
+* reserve CLI filenames and keep dependency keys distinct ([ebb6741](https://github.com/p0ise/unpack-bundle/commit/ebb6741b831b08750136d3ea7dfde8554d15ec70))
+* resolve Browserify paths against all inputs and respect bundle-local IDs ([1e8ca87](https://github.com/p0ise/unpack-bundle/commit/1e8ca878c2d9a2fabc7f809131f70badce372235))
+
 ### [1.1.1](https://github.com/p0ise/unpack-bundle/compare/v1.1.0...v1.1.1) (2025-11-29)
 
 
