@@ -45,3 +45,19 @@ test("generated directories avoid module IDs and compress hyphenated placeholder
   assert.equal(tree.getNodeAbsolutePath("parent-a-b"), "existing");
   assert.equal(tree.getNodeAbsolutePath("a-b"), "parent2-a-b/parent-a-b/a-b");
 });
+
+test("a module registered after a directory with the same name survives a merge", () => {
+  const tree = new FileTree();
+  tree.parseRequirePath("bb", "x", "./x");
+  tree.addFile("parent-bb", "parent-bb", true);
+  tree.parseRequirePath("a", "y", "./y");
+  tree.parseRequirePath("a", "bb", "./bb");
+  assert.equal(tree.getNodeAbsolutePath("parent-bb"), "parent-bb");
+  assert.equal(tree.nodes.get("a").parent, tree.nodes.get("bb").parent);
+});
+
+test("a module ID that looks like a placeholder is preserved verbatim", () => {
+  const tree = new FileTree();
+  tree.addFile("parent-parent-a-b", "parent-parent-a-b", true);
+  assert.equal(tree.getNodeAbsolutePath("parent-parent-a-b"), "parent-parent-a-b");
+});

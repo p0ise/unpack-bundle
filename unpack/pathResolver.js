@@ -1,9 +1,15 @@
 const path = require("path");
 
+// Symbols reserve a disjoint namespace for generated directory IDs.
+// A later bundle can supply a real module with any string ID.
+function nodeKey(id) {
+    return typeof id === "symbol" ? id : String(id);
+}
+
 // Node class represents a file or directory in the tree
 class Node {
     constructor(id, name = "", isFile = false, isPlaceholder = false) {
-        this.id = String(id);
+        this.id = nodeKey(id);
         this.parent = null;
         this.children = new Map(); // Stores child nodes by their id
         this.name = String(name);
@@ -13,7 +19,7 @@ class Node {
 
     // Get the absolute path of the node
     getAbsolutePath() {
-        const name = this.isPlaceholder
+        const name = !this.isFile && this.isPlaceholder
             ? compressParentPathName(this.name)
             : this.name;
         if (this.parent) {
@@ -47,19 +53,19 @@ class FileTree {
 
     // Check if a node exists
     hasNode(id) {
-        id = String(id);
+        id = nodeKey(id);
         return this.nodes.has(id);
     }
 
     // Add a node to the tree
     addNode(id, name = "", isFile = false, isPlaceholder = false) {
-        id = String(id);
+        id = nodeKey(id);
         name = String(name);
         if (!id) {
             throw new Error(`Invalid id: ${id}`);
         }
         if (this.nodes.has(id)) {
-            throw new Error(`Node with id ${id} already exists`);
+            throw new Error(`Node with id ${String(id)} already exists`);
         }
         const newNode = new Node(id, name, isFile, isPlaceholder);
         this.nodes.set(id, newNode);
@@ -78,9 +84,9 @@ class FileTree {
 
     // Add a parent directory for a given child node
     addParentDirectory(childNode, name = "") {
-        const base = `parent-${childNode.isPlaceholder ? childNode.name : childNode.id}`;
-        let id = base;
-        for (let i = 1; this.nodes.has(id); i++) id = `${base}#${i}`;
+        const childId = typeof childNode.id === "symbol" ? childNode.id.description : childNode.id;
+        const base = `parent-${childId}`;
+        const id = Symbol(base);
         const isPlaceholder = name === "";
         if (isPlaceholder) name = base;
         const parentNode = this.addDirectory(id, name, isPlaceholder);
@@ -176,10 +182,10 @@ class FileTree {
 
     // Get the absolute path of a node by its id
     getNodeAbsolutePath(id) {
-        id = String(id);
+        id = nodeKey(id);
         const node = this.nodes.get(id);
         if (!node) {
-            throw new Error(`Node with id ${id} does not exist`);
+            throw new Error(`Node with id ${String(id)} does not exist`);
         }
         return node.getAbsolutePath();
     }
@@ -241,7 +247,7 @@ class FileTree {
                         // 已经存在的父节点路径视为“更可信”，当前这条依赖的
                         // 目录信息丢弃掉，仅保留已存在的路径结构。
                         console.error(
-                            `Conflicting directory names for node ${childNode.id}: ${childNode.parent.name} and ${segment}`
+                            `Conflicting directory names for node ${String(childNode.id)}: ${childNode.parent.name} and ${segment}`
                         );
                         // 清空剩余的目录 segment，终止本次向上的目录扩展。
                         segments.length = 0;
