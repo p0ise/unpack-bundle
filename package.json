@@ -6,6 +6,7 @@
     "unpack-bundle": "./bin/unpack-bundle.js"
   },
   "scripts": {
+    "test": "node --test",
     "start": "node bin/unpack-bundle.js",
     "demo:paths": "node examples/inspect-paths.js ./examples/browserify-bundle.js ./examples/amd-bundle.js",
     "release": "standard-version"
